@@ -1,3 +1,14 @@
+## Encore 0.9.39 (beta), test build 60: the game always gets its sound
+
+### Fixed
+- **A game's sound could go missing** when lots of apps had made sound earlier in the session.
+  Apps that had closed kept their place among the 8 app tracks, so a game started later could
+  be left without one. Now closed apps free their place, and the game you're playing always gets
+  a track. Turn on Full System Audio as well if you want every sound kept in one track too.
+
+### Install
+Update from inside Encore (Restart to update in the sidebar).
+
 ## Encore 0.9.38 (beta), test build 59: faster saves, notifications from the tray
 
 ### Fixed
