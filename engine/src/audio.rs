@@ -277,6 +277,12 @@ pub fn list_apps() -> Vec<AudioApp> {
     Vec::new()
 }
 
+/// Whether an app gets a track of its own: while fewer than `max` running apps have one, or
+/// always when it's the app in front (the game being played), so it's never the one left out.
+pub(crate) fn may_capture(live: usize, max: usize, in_front: bool) -> bool {
+    in_front || live < max
+}
+
 #[cfg(windows)]
 pub use win::{list_apps, list_inputs, start};
 
@@ -538,21 +544,35 @@ mod win {
                     let _ = initialize_mta();
                     let own = own_processes();
                     let mut captured: HashSet<u32> = HashSet::new();
+                    let mut skipped: HashSet<u32> = HashSet::new();
                     let mut warned_full = false;
                     while !stop2.load(Ordering::SeqCst) {
                         match active_apps(&own) {
                             Ok(apps) => {
+                                // Only apps still running count towards the limit: a closed app's
+                                // track keeps what it recorded but frees its place.
+                                let procs = platform::processes();
+                                let live = captured.iter().filter(|pid| procs.contains_key(*pid)).count();
+                                let front = match platform::foreground_pid() {
+                                    0 => 0,
+                                    pid => platform::app_root(pid, &procs),
+                                };
+                                let mut live = live;
                                 for app in apps {
                                     if captured.contains(&app.pid) {
                                         continue;
                                     }
-                                    if captured.len() >= max {
+                                    if !super::may_capture(live, max, app.pid == front) {
+                                        if skipped.insert(app.pid) {
+                                            log(&format!("app track skipped, {max} apps already have one: {} (pid {}, {})", app.title, app.pid, app.exe));
+                                        }
                                         if !warned_full {
                                             warned_full = true;
-                                            send_event("warning", json!({ "message": format!("More than {max} apps are playing sound. Extra apps are only in the Full mix track.") }));
+                                            send_event("warning", json!({ "message": format!("More than {max} apps are playing sound, so some have no track of their own. Turn on Full System Audio to keep everyone's sound.") }));
                                         }
                                         continue;
                                     }
+                                    live += 1;
                                     captured.insert(app.pid);
                                     let (file, title) = add_track(&dir, &manifest, app.title.clone(), TrackKind::App);
                                     log(&format!("app track: {title} (pid {}, {})", app.pid, app.exe));
@@ -581,6 +601,16 @@ mod win {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_app_in_front_always_gets_a_track() {
+        // Room left: anyone gets one.
+        assert!(super::may_capture(3, 8, false));
+        // Full: only the app in front (the game) still gets one.
+        assert!(!super::may_capture(8, 8, false));
+        assert!(super::may_capture(8, 8, true));
+        assert!(super::may_capture(12, 8, true));
+    }
+
     use super::*;
 
     fn t(title: &str) -> TrackInfo {

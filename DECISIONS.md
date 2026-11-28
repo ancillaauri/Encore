@@ -936,3 +936,13 @@ From the clip editor's measurements (Ryzen 9800X3D, NVMe, 2-minute replays):
 - Not done: joining MPEG-TS pieces byte for byte (0.4 s instead of 2.1 s) can't carry AV1 and
   can't cut a piece at a part change, so it isn't worth it yet. Keeping `faststart` and the
   default AAC encoder: each costs under a second and they matter more.
+
+## 2026-11-28: The game always gets an audio track
+- A report: no game sound in a Deadlock replay. Encore records up to 8 apps on tracks of their
+  own, and every app that had made a sound that session kept its place even after closing: Discord,
+  Edge twice, World of Warcraft three times (each relaunch a new process), Battle.net and Spotify
+  had used all 8 before Deadlock started. With Full System Audio off, the game's sound was in no
+  track at all. (The silent-track rule from 0.9.38 wasn't involved: Deadlock never had a track.)
+- Now only apps still running count towards the 8, and the app whose window is in front (the
+  game being played) always gets a track, even past the limit. A skipped app is logged, and the
+  warning says to turn on Full System Audio to keep everyone's sound.

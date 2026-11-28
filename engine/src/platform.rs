@@ -156,6 +156,9 @@ mod other {
     pub fn foreground_window() -> u64 {
         0
     }
+    pub fn foreground_pid() -> u32 {
+        0
+    }
     pub fn monitor_under_cursor() -> Option<u64> {
         None
     }
@@ -817,6 +820,19 @@ mod win {
     /// The window that has the keyboard focus (0 if none).
     pub fn foreground_window() -> u64 {
         unsafe { h2u(GetForegroundWindow()) }
+    }
+
+    /// The process that owns the window in front (0 if none).
+    pub fn foreground_pid() -> u32 {
+        unsafe {
+            let h = GetForegroundWindow();
+            if h.is_null() {
+                return 0;
+            }
+            let mut pid: u32 = 0;
+            GetWindowThreadProcessId(h, &mut pid);
+            pid
+        }
     }
 
     /// Visible top-level windows of other programs, for game detection. Same filters as
