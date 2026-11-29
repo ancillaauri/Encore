@@ -946,3 +946,12 @@ From the clip editor's measurements (Ryzen 9800X3D, NVMe, 2-minute replays):
 - Now only apps still running count towards the 8, and the app whose window is in front (the
   game being played) always gets a track, even past the limit. A skipped app is logged, and the
   warning says to turn on Full System Audio to keep everyone's sound.
+
+## 2026-11-29: No white flash when Encore starts with Windows
+- A report of the screen flashing white at start-up. The main window was created visible and
+  then hidden in setup when Encore started with Windows, so for a moment it showed at full size,
+  white because the page hadn't loaded yet. Desktop Capture wasn't involved.
+- The window is now created hidden with Encore's dark background colour (`visible: false`,
+  `backgroundColor: #0a090c`) and shown in setup only when not starting to the tray. The window
+  state plugin no longer restores visibility, so it can't show the window either.
+- Problem reports now include whether Full System Audio is on.

@@ -123,17 +123,25 @@ fn main() {
         .manage(tray::ShellState::default())
         .manage(hotkeys::Hotkeys::default())
         // Reopens at the size and place it was closed at, like the companion editor.
-        .plugin(tauri_plugin_window_state::Builder::new().build())
+        // Not whether it was showing: Encore decides that itself as it starts (below).
+        .plugin(
+            tauri_plugin_window_state::Builder::new()
+                .with_state_flags(tauri_plugin_window_state::StateFlags::all() & !tauri_plugin_window_state::StateFlags::VISIBLE)
+                .build(),
+        )
         .manage(updater::UpdateState::default())
         .setup(|app| {
             let link = EngineLink::start(app.handle())?;
             app.manage(Arc::new(link));
             updater::start(app.handle().clone());
             fit_to_screen(app.handle());
-            // Started with Windows: stay in the tray.
-            if startup::start_hidden() {
+            // The window is created hidden (tauri.conf.json), so starting with Windows never
+            // flashes it up: it stays in the tray. Otherwise it's shown now, on its dark
+            // background colour, never white while the page loads.
+            if !startup::start_hidden() {
                 if let Some(w) = app.get_webview_window("main") {
-                    let _ = w.hide();
+                    let _ = w.show();
+                    let _ = w.set_focus();
                 }
             }
             tray::setup(app.handle())?;
