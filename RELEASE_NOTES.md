@@ -1,3 +1,16 @@
+## Encore 0.9.40 (beta), test build 61: no white flash at start-up
+
+### Fixed
+- **The screen flashed white when Encore started with Windows.** Its window briefly appeared
+  before hiding in the tray. It now starts hidden, and opens on a dark background when you do
+  open it.
+
+### Changed
+- Problem reports now say whether Full System Audio is on.
+
+### Install
+Update from inside Encore (Restart to update in the sidebar).
+
 ## Encore 0.9.39 (beta), test build 60: the game always gets its sound
 
 ### Fixed
