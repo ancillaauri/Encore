@@ -955,3 +955,15 @@ From the clip editor's measurements (Ryzen 9800X3D, NVMe, 2-minute replays):
   `backgroundColor: #0a090c`) and shown in setup only when not starting to the tray. The window
   state plugin no longer restores visibility, so it can't show the window either.
 - Problem reports now include whether Full System Audio is on.
+
+## 2026-12-27: A closed app's track stops recording
+- A report that a closed app's track kept recording silence until the replay stopped: its capture
+  only ended with the whole session. With apps opened and closed hundreds of times, 281 tracks built
+  up, writing about 50 MB/s to the temp folder. Its process ID also stayed marked as recorded, so a
+  new program given the same ID by Windows got no track and counted towards the 8.
+- Each app track now has its own stop. Every scan, a track whose app has closed is told to stop,
+  ends at that moment and closes its file, and its process ID is forgotten. In the replay its pieces
+  stay while they're inside the replay window, then go, and the track is removed from the session.
+  In a manual recording a closed app's track is kept in full, as it's part of the recording.
+- Saving now checks for any of a track's pieces inside the moment, not only the first and last, so
+  an app that played and closed in the middle of a saved moment is still included.

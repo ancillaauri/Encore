@@ -244,10 +244,63 @@ fn track_file(index: usize, kind: &TrackKind) -> String {
 }
 
 /// Adds a track to the manifest (and saves it) and returns its file path.
+/// The number for a new track's file: one past the highest in use. Not the count of tracks, as a
+/// closed app's track is removed once its pieces are gone and its number could then be taken twice.
+fn next_track_index(tracks: &[TrackInfo]) -> usize {
+    tracks
+        .iter()
+        .filter_map(|t| t.file.strip_prefix('a')?.split('_').next()?.parse::<usize>().ok())
+        .max()
+        .map_or(0, |n| n + 1)
+}
+
+/// The app tracks being recorded in a session, by process. When an app closes, its recording
+/// is told to stop, its process ID is forgotten (Windows reuses them, and a new program with an
+/// old ID must get a track of its own), and its place among the limit is free again. Its pieces
+/// are kept while they're inside the replay window, then the track is removed.
+#[derive(Default)]
+pub(crate) struct AppTracks {
+    live: std::collections::HashMap<u32, LiveApp>,
+    /// Tracks of closed apps whose pieces may still be needed: (file, title).
+    pub(crate) ended: Vec<(String, String)>,
+}
+
+pub(crate) struct LiveApp {
+    pub stop: Arc<AtomicBool>,
+    pub file: String,
+    pub title: String,
+}
+
+impl AppTracks {
+    pub(crate) fn has(&self, pid: u32) -> bool {
+        self.live.contains_key(&pid)
+    }
+    /// Apps still running with a track: what counts towards the limit.
+    pub(crate) fn count(&self) -> usize {
+        self.live.len()
+    }
+    pub(crate) fn add(&mut self, pid: u32, app: LiveApp) {
+        self.live.insert(pid, app);
+    }
+    /// Stops the recording of every app that has closed and returns their (pid, title).
+    pub(crate) fn end_closed(&mut self, running: impl Fn(u32) -> bool) -> Vec<(u32, String)> {
+        let closed: Vec<u32> = self.live.keys().copied().filter(|pid| !running(*pid)).collect();
+        closed
+            .into_iter()
+            .filter_map(|pid| {
+                let app = self.live.remove(&pid)?;
+                app.stop.store(true, Ordering::SeqCst);
+                self.ended.push((app.file, app.title.clone()));
+                Some((pid, app.title))
+            })
+            .collect()
+    }
+}
+
 fn add_track(dir: &Path, manifest: &Arc<Mutex<Manifest>>, title: String, kind: TrackKind) -> (PathBuf, String) {
     let mut m = manifest.lock().unwrap();
     let title = if kind == TrackKind::App { unique_title(&m.tracks, &title) } else { title };
-    let file = track_file(m.tracks.len(), &kind);
+    let file = track_file(next_track_index(&m.tracks), &kind);
     m.tracks.push(TrackInfo { file: file.clone(), title: title.clone(), kind });
     m.save(dir);
     (dir.join(file), title)
@@ -341,7 +394,9 @@ mod win {
         }
     }
 
-    /// Captures one source until told to stop, writing it onto its timeline.
+    /// Captures one source until told to stop, writing it onto its timeline. `ended` is an app
+    /// track's own stop, set when its app closes; the session's `stop` ends every track.
+    #[allow(clippy::too_many_arguments)]
     fn capture(
         source: Source,
         file: PathBuf,
@@ -350,7 +405,9 @@ mod win {
         stop: Arc<AtomicBool>,
         stop_at: Arc<AtomicU64>,
         roll: Option<Arc<AtomicU64>>,
+        ended: Option<Arc<AtomicBool>>,
     ) {
+        let done = || stop.load(Ordering::SeqCst) || ended.as_ref().is_some_and(|e| e.load(Ordering::SeqCst));
         let _ = initialize_mta();
         let out: Box<dyn std::io::Write + Send> = match roll {
             Some(keep_from) => Box::new(crate::timeline::ChunkedWriter::new(file.clone(), keep_from)),
@@ -372,7 +429,7 @@ mod win {
             let capture = e(client.get_audiocaptureclient())?;
             e(client.start_stream())?;
             let mut buf: Vec<u8> = Vec::new();
-            while !stop.load(Ordering::SeqCst) {
+            while !done() {
                 // Times out while the source is silent; that's normal.
                 let _ = event.wait_for_event(100);
                 loop {
@@ -403,16 +460,18 @@ mod win {
             log(&format!("audio {title}: {err}"));
             send_event("warning", json!({ "message": format!("Couldn't record {title}: {err}. That track will be silent.") }));
             // Keep the track silent until the end rather than dropping it.
-            while !stop.load(Ordering::SeqCst) {
+            while !done() {
                 std::thread::sleep(Duration::from_millis(100));
             }
         }
-        let end = stop_at.load(Ordering::SeqCst).max(origin);
+        // A closed app's track ends now; otherwise where the session stopped.
+        let end = if stop.load(Ordering::SeqCst) { stop_at.load(Ordering::SeqCst) } else { platform::now_hns() }.max(origin);
         if let Err(err) = timeline.finish(end) {
             log(&format!("audio {title}: finishing failed: {err}"));
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn spawn(
         threads: &Arc<Mutex<Vec<JoinHandle<()>>>>,
         source: Source,
@@ -422,10 +481,11 @@ mod win {
         stop: &Arc<AtomicBool>,
         stop_at: &Arc<AtomicU64>,
         roll: &Option<Arc<AtomicU64>>,
+        ended: Option<Arc<AtomicBool>>,
     ) {
         let (stop, stop_at, roll) = (stop.clone(), stop_at.clone(), roll.clone());
         let name = format!("audio-{title}");
-        match std::thread::Builder::new().name(name).spawn(move || capture(source, file, title, origin, stop, stop_at, roll)) {
+        match std::thread::Builder::new().name(name).spawn(move || capture(source, file, title, origin, stop, stop_at, roll, ended)) {
             Ok(h) => threads.lock().unwrap().push(h),
             Err(err) => log(&format!("could not start audio thread: {err}")),
         }
@@ -525,11 +585,11 @@ mod win {
 
         if opts.full_mix {
             let (file, title) = add_track(dir, &manifest, "Desktop audio".into(), TrackKind::FullMix);
-            spawn(&threads, Source::FullMix, file, title, origin_hns, &stop, &stop_at, &opts.roll_keep_from);
+            spawn(&threads, Source::FullMix, file, title, origin_hns, &stop, &stop_at, &opts.roll_keep_from, None);
         }
         if opts.mic {
             let (file, title) = add_track(dir, &manifest, "Microphone".into(), TrackKind::Mic);
-            spawn(&threads, Source::Mic(opts.mic_device.clone()), file, title, origin_hns, &stop, &stop_at, &opts.roll_keep_from);
+            spawn(&threads, Source::Mic(opts.mic_device.clone()), file, title, origin_hns, &stop, &stop_at, &opts.roll_keep_from, None);
         }
 
         // Watches for apps making sound and gives each its own track (checked every half second).
@@ -543,26 +603,41 @@ mod win {
                 .spawn(move || {
                     let _ = initialize_mta();
                     let own = own_processes();
-                    let mut captured: HashSet<u32> = HashSet::new();
+                    let mut tracks = super::AppTracks::default();
                     let mut skipped: HashSet<u32> = HashSet::new();
                     let mut warned_full = false;
                     while !stop2.load(Ordering::SeqCst) {
+                        // A closed app's recording stops and its place is free again.
+                        let procs = platform::processes();
+                        for (pid, title) in tracks.end_closed(|pid| procs.contains_key(&pid)) {
+                            log(&format!("app track ended, its app closed: {title} (pid {pid})"));
+                        }
+                        skipped.retain(|pid| procs.contains_key(pid));
+                        // Its pieces go once the replay no longer needs them, then the track.
+                        if let Some(keep) = &roll {
+                            let keep = keep.load(Ordering::Relaxed);
+                            tracks.ended.retain(|(file, title)| {
+                                if crate::timeline::prune_pieces(&dir.join(file), keep) {
+                                    return true;
+                                }
+                                let mut m = manifest.lock().unwrap();
+                                m.tracks.retain(|t| &t.file != file);
+                                m.save(&dir);
+                                log(&format!("app track removed, outside the replay now: {title}"));
+                                false
+                            });
+                        }
                         match active_apps(&own) {
                             Ok(apps) => {
-                                // Only apps still running count towards the limit: a closed app's
-                                // track keeps what it recorded but frees its place.
-                                let procs = platform::processes();
-                                let live = captured.iter().filter(|pid| procs.contains_key(*pid)).count();
                                 let front = match platform::foreground_pid() {
                                     0 => 0,
                                     pid => platform::app_root(pid, &procs),
                                 };
-                                let mut live = live;
                                 for app in apps {
-                                    if captured.contains(&app.pid) {
+                                    if tracks.has(app.pid) {
                                         continue;
                                     }
-                                    if !super::may_capture(live, max, app.pid == front) {
+                                    if !super::may_capture(tracks.count(), max, app.pid == front) {
                                         if skipped.insert(app.pid) {
                                             log(&format!("app track skipped, {max} apps already have one: {} (pid {}, {})", app.title, app.pid, app.exe));
                                         }
@@ -572,12 +647,13 @@ mod win {
                                         }
                                         continue;
                                     }
-                                    live += 1;
-                                    captured.insert(app.pid);
                                     let (file, title) = add_track(&dir, &manifest, app.title.clone(), TrackKind::App);
                                     log(&format!("app track: {title} (pid {}, {})", app.pid, app.exe));
                                     send_event("audio_app_added", json!({ "title": title, "exe": app.exe }));
-                                    spawn(&threads, Source::App(app.pid), file, title, origin_hns, &stop2, &stop_at2, &roll);
+                                    let ended = Arc::new(AtomicBool::new(false));
+                                    let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                                    tracks.add(app.pid, super::LiveApp { stop: ended.clone(), file: name, title: title.clone() });
+                                    spawn(&threads, Source::App(app.pid), file, title, origin_hns, &stop2, &stop_at2, &roll, Some(ended));
                                 }
                             }
                             Err(err) => log(&format!("audio app scan failed: {err}")),
@@ -601,6 +677,37 @@ mod win {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_closed_app_stops_recording_and_frees_its_place() {
+        let mut tracks = super::AppTracks::default();
+        let mut stops = Vec::new();
+        for pid in [10, 20, 30] {
+            let stop = Arc::new(AtomicBool::new(false));
+            stops.push(stop.clone());
+            tracks.add(pid, super::LiveApp { stop, file: format!("a0{pid}_app.pcm"), title: format!("App {pid}") });
+        }
+        assert_eq!(tracks.count(), 3);
+        // 20 closes.
+        let ended = tracks.end_closed(|pid| pid != 20);
+        assert_eq!(ended, vec![(20, "App 20".to_string())]);
+        assert!(stops[1].load(Ordering::SeqCst), "its recording is told to stop");
+        assert!(!stops[0].load(Ordering::SeqCst) && !stops[2].load(Ordering::SeqCst));
+        assert_eq!(tracks.count(), 2, "its place is free");
+        assert_eq!(tracks.ended, vec![("a020_app.pcm".to_string(), "App 20".to_string())]);
+        // Windows gives 20 to a new program: it's not taken as already recorded.
+        assert!(!tracks.has(20));
+        // Nothing else closes: nothing more ends.
+        assert!(tracks.end_closed(|_| true).is_empty());
+    }
+
+    #[test]
+    fn track_numbers_are_never_reused() {
+        let t = |file: &str| TrackInfo { file: file.into(), title: String::new(), kind: TrackKind::App };
+        assert_eq!(next_track_index(&[]), 0);
+        // a01 was a closed app's track and has gone; a new one is a03, not a02 again.
+        assert_eq!(next_track_index(&[t("a00_full.pcm"), t("a02_app.pcm")]), 3);
+    }
+
     #[test]
     fn the_app_in_front_always_gets_a_track() {
         // Room left: anyone gets one.

@@ -940,10 +940,10 @@ pub fn save_window(
         let mut silent: Vec<audio::TrackInfo> = Vec::new();
         for t in &manifest.tracks {
             let base = seg_dir.join(&t.file);
-            // An app that hasn't made sound by the end of the moment has nothing to add.
-            if !timeline::chunk_path(&base, from_frame / timeline::CHUNK_FRAMES).exists()
-                && !timeline::chunk_path(&base, to_frame.saturating_sub(1) / timeline::CHUNK_FRAMES).exists()
-            {
+            // A track with no piece in the moment (an app that opened later, or closed and whose
+            // pieces are gone) has nothing to add. Any piece counts: an app that played in the
+            // middle of the moment and closed has pieces only there.
+            if !timeline::any_piece(&base, from_frame, to_frame) {
                 continue;
             }
             let out = work.join(&t.file);

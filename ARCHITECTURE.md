@@ -140,6 +140,10 @@ Audio (steps 4 and 5) — built in batch 2:
   recorded) and each app. A track that would only repeat another is left out.
 - Limit: 8 app tracks. Further apps are only in Desktop audio and the Full mix (an "Other" track would need a
   different capture method; not built). Per-app always/never lists: later.
+- Limit counts running apps only. When an app closes, its recording stops and its file is closed
+  (`AppTracks::end_closed`), and its process ID is forgotten, as Windows reuses them. In the replay
+  its pieces are deleted once they're outside the replay window, then the track leaves the manifest
+  (`timeline::prune_pieces`). Track file numbers are never reused within a session.
 - Audio is encoded to AAC when the recording is saved, so saving a long recording with many
   tracks takes a little while. Encoding during recording is a later optimisation.
 

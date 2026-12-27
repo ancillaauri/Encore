@@ -229,6 +229,36 @@ impl Write for ChunkedWriter {
     }
 }
 
+/// Whether a chunked track has any piece covering frames `from..to`.
+pub fn any_piece(base: &std::path::Path, from: u64, to: u64) -> bool {
+    let last = to.saturating_sub(1).max(from) / CHUNK_FRAMES;
+    (from / CHUNK_FRAMES..=last).any(|i| chunk_path(base, i).exists())
+}
+
+/// Deletes the pieces of a track that's no longer written (its app closed) that end before
+/// `keep_from`, as the writer would have. Returns whether any of its pieces are left.
+pub fn prune_pieces(base: &std::path::Path, keep_from: u64) -> bool {
+    let (Some(dir), Some(stem)) = (base.parent(), base.file_stem().map(|s| s.to_string_lossy().into_owned())) else {
+        return false;
+    };
+    let mut left = false;
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Some(index) = name
+            .strip_prefix(&format!("{stem}."))
+            .and_then(|rest| rest.strip_suffix(".pcm"))
+            .and_then(|n| n.parse::<u64>().ok())
+        else {
+            continue;
+        };
+        if (index + 1) * CHUNK_FRAMES <= keep_from && std::fs::remove_file(entry.path()).is_ok() {
+            continue;
+        }
+        left = true;
+    }
+    left
+}
+
 /// Copies frames `from..to` of a chunked track into one plain file, with silence where pieces are
 /// missing (already deleted, or not written yet). Returns whether any of it is sound: false
 /// when every sample is exactly zero (digital silence), with no threshold, so the quietest real
@@ -272,6 +302,30 @@ pub fn extract_frames(base: &std::path::Path, from: u64, to: u64, out: &std::pat
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_closed_apps_pieces_go_once_outside_the_replay() {
+        let dir = std::env::temp_dir().join(format!("encore-ended-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let base = dir.join("a03_app.pcm");
+        for i in [4u64, 5, 6] {
+            std::fs::write(chunk_path(&base, i), [1u8; 4]).unwrap();
+        }
+        // Another track's piece is left alone.
+        std::fs::write(chunk_path(&dir.join("a13_app.pcm"), 0), [1u8; 4]).unwrap();
+        assert!(any_piece(&base, 5 * CHUNK_FRAMES + 10, 5 * CHUNK_FRAMES + 20));
+        assert!(any_piece(&base, 0, 10 * CHUNK_FRAMES), "a piece in the middle of the moment counts");
+        assert!(!any_piece(&base, 0, 4 * CHUNK_FRAMES));
+        // The replay starts in piece 5: piece 4 goes.
+        assert!(prune_pieces(&base, 5 * CHUNK_FRAMES + 1));
+        assert!(!chunk_path(&base, 4).exists() && chunk_path(&base, 5).exists());
+        // The replay has moved past them all: none left.
+        assert!(!prune_pieces(&base, 7 * CHUNK_FRAMES));
+        assert!(!chunk_path(&base, 6).exists());
+        assert!(chunk_path(&dir.join("a13_app.pcm"), 0).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn chunked_track_rolls_and_extracts() {
