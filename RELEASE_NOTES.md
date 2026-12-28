@@ -1,3 +1,23 @@
+## Encore 0.9.41 (beta), test build 62: closed apps stop recording
+
+### Fixed
+- **A closed app's track kept recording silence** until the replay stopped. With apps opened and
+  closed many times, this could add hundreds of tracks and write a lot to the temp folder. A
+  closed app's track now stops, and is cleared once it's outside the replay.
+- **A new program could be left without a track** if Windows gave it the ID of an app that had
+  closed. Encore now tells them apart.
+- **The microphone went silent for the rest of the session** if its device dropped out (a headset
+  unplugged, a Bluetooth mic disconnecting). Encore now picks it up again when it's back. The
+  same goes for Desktop audio.
+- **An app playing sound in the middle of a saved clip** and then closing could be left out of it.
+
+### Changed
+- An app you close and open again carries on its old track instead of adding a new one.
+- Encore's log is kept to size while it runs, not only when it starts.
+
+### Install
+Update from inside Encore (Restart to update in the sidebar).
+
 ## Encore 0.9.40 (beta), test build 61: no white flash at start-up
 
 ### Fixed
