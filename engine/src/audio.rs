@@ -261,8 +261,17 @@ fn next_track_index(tracks: &[TrackInfo]) -> usize {
 #[derive(Default)]
 pub(crate) struct AppTracks {
     live: std::collections::HashMap<u32, LiveApp>,
-    /// Tracks of closed apps whose pieces may still be needed: (file, title).
-    pub(crate) ended: Vec<(String, String)>,
+    /// Tracks of closed apps whose pieces may still be needed.
+    pub(crate) ended: Vec<EndedApp>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct EndedApp {
+    pub file: String,
+    pub title: String,
+    /// The first of its pieces that may still be there, and its last.
+    pub next_piece: u64,
+    pub last_piece: u64,
 }
 
 pub(crate) struct LiveApp {
@@ -283,14 +292,16 @@ impl AppTracks {
         self.live.insert(pid, app);
     }
     /// Stops the recording of every app that has closed and returns their (pid, title).
-    pub(crate) fn end_closed(&mut self, running: impl Fn(u32) -> bool) -> Vec<(u32, String)> {
+    /// `last_piece` is the piece being written now, where their tracks end.
+    pub(crate) fn end_closed(&mut self, running: impl Fn(u32) -> bool, last_piece: u64) -> Vec<(u32, String)> {
         let closed: Vec<u32> = self.live.keys().copied().filter(|pid| !running(*pid)).collect();
         closed
             .into_iter()
             .filter_map(|pid| {
                 let app = self.live.remove(&pid)?;
                 app.stop.store(true, Ordering::SeqCst);
-                self.ended.push((app.file, app.title.clone()));
+                // One piece more, in case its last write crosses into the next.
+                self.ended.push(EndedApp { file: app.file, title: app.title.clone(), next_piece: 0, last_piece: last_piece + 1 });
                 Some((pid, app.title))
             })
             .collect()
@@ -609,21 +620,25 @@ mod win {
                     while !stop2.load(Ordering::SeqCst) {
                         // A closed app's recording stops and its place is free again.
                         let procs = platform::processes();
-                        for (pid, title) in tracks.end_closed(|pid| procs.contains_key(&pid)) {
+                        let now_frame = crate::timeline::hns_to_frames(platform::now_hns() as i64 - origin_hns as i64).max(0) as u64;
+                        let piece = now_frame / crate::timeline::CHUNK_FRAMES;
+                        for (pid, title) in tracks.end_closed(|pid| procs.contains_key(&pid), piece) {
                             log(&format!("app track ended, its app closed: {title} (pid {pid})"));
                         }
                         skipped.retain(|pid| procs.contains_key(pid));
+                        // Recordings that have ended don't need their thread kept until the end.
+                        threads.lock().unwrap().retain(|h| !h.is_finished());
                         // Its pieces go once the replay no longer needs them, then the track.
                         if let Some(keep) = &roll {
                             let keep = keep.load(Ordering::Relaxed);
-                            tracks.ended.retain(|(file, title)| {
-                                if crate::timeline::prune_pieces(&dir.join(file), keep) {
+                            tracks.ended.retain_mut(|t| {
+                                if crate::timeline::prune_pieces(&dir.join(&t.file), &mut t.next_piece, t.last_piece, keep) {
                                     return true;
                                 }
                                 let mut m = manifest.lock().unwrap();
-                                m.tracks.retain(|t| &t.file != file);
+                                m.tracks.retain(|x| x.file != t.file);
                                 m.save(&dir);
-                                log(&format!("app track removed, outside the replay now: {title}"));
+                                log(&format!("app track removed, outside the replay now: {}", t.title));
                                 false
                             });
                         }
@@ -688,16 +703,19 @@ mod tests {
         }
         assert_eq!(tracks.count(), 3);
         // 20 closes.
-        let ended = tracks.end_closed(|pid| pid != 20);
+        let ended = tracks.end_closed(|pid| pid != 20, 7);
         assert_eq!(ended, vec![(20, "App 20".to_string())]);
         assert!(stops[1].load(Ordering::SeqCst), "its recording is told to stop");
         assert!(!stops[0].load(Ordering::SeqCst) && !stops[2].load(Ordering::SeqCst));
         assert_eq!(tracks.count(), 2, "its place is free");
-        assert_eq!(tracks.ended, vec![("a020_app.pcm".to_string(), "App 20".to_string())]);
+        assert_eq!(
+            tracks.ended,
+            vec![super::EndedApp { file: "a020_app.pcm".into(), title: "App 20".into(), next_piece: 0, last_piece: 8 }]
+        );
         // Windows gives 20 to a new program: it's not taken as already recorded.
         assert!(!tracks.has(20));
         // Nothing else closes: nothing more ends.
-        assert!(tracks.end_closed(|_| true).is_empty());
+        assert!(tracks.end_closed(|_| true, 9).is_empty());
     }
 
     #[test]

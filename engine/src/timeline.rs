@@ -236,27 +236,15 @@ pub fn any_piece(base: &std::path::Path, from: u64, to: u64) -> bool {
 }
 
 /// Deletes the pieces of a track that's no longer written (its app closed) that end before
-/// `keep_from`, as the writer would have. Returns whether any of its pieces are left.
-pub fn prune_pieces(base: &std::path::Path, keep_from: u64) -> bool {
-    let (Some(dir), Some(stem)) = (base.parent(), base.file_stem().map(|s| s.to_string_lossy().into_owned())) else {
-        return false;
-    };
-    let mut left = false;
-    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let Some(index) = name
-            .strip_prefix(&format!("{stem}."))
-            .and_then(|rest| rest.strip_suffix(".pcm"))
-            .and_then(|n| n.parse::<u64>().ok())
-        else {
-            continue;
-        };
-        if (index + 1) * CHUNK_FRAMES <= keep_from && std::fs::remove_file(entry.path()).is_ok() {
-            continue;
-        }
-        left = true;
+/// `keep_from`, as the writer would have, from piece `*next` on; its last piece is `last`.
+/// Goes by piece number rather than listing the folder, which holds every track's pieces and
+/// is checked twice a second. Returns whether any of its pieces are left.
+pub fn prune_pieces(base: &std::path::Path, next: &mut u64, last: u64, keep_from: u64) -> bool {
+    while *next <= last && (*next + 1) * CHUNK_FRAMES <= keep_from {
+        let _ = std::fs::remove_file(chunk_path(base, *next));
+        *next += 1;
     }
-    left
+    *next <= last
 }
 
 /// Copies frames `from..to` of a chunked track into one plain file, with silence where pieces are
@@ -318,10 +306,12 @@ mod tests {
         assert!(any_piece(&base, 0, 10 * CHUNK_FRAMES), "a piece in the middle of the moment counts");
         assert!(!any_piece(&base, 0, 4 * CHUNK_FRAMES));
         // The replay starts in piece 5: piece 4 goes.
-        assert!(prune_pieces(&base, 5 * CHUNK_FRAMES + 1));
+        let mut next = 0;
+        assert!(prune_pieces(&base, &mut next, 6, 5 * CHUNK_FRAMES + 1));
         assert!(!chunk_path(&base, 4).exists() && chunk_path(&base, 5).exists());
+        assert_eq!(next, 5);
         // The replay has moved past them all: none left.
-        assert!(!prune_pieces(&base, 7 * CHUNK_FRAMES));
+        assert!(!prune_pieces(&base, &mut next, 6, 7 * CHUNK_FRAMES));
         assert!(!chunk_path(&base, 6).exists());
         assert!(chunk_path(&dir.join("a13_app.pcm"), 0).exists());
         let _ = std::fs::remove_dir_all(&dir);
