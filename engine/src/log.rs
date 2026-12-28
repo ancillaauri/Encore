@@ -6,6 +6,8 @@ use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 static LOCK: Mutex<()> = Mutex::new(());
+/// Lines written since the size was last checked.
+static LINES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 const MAX_LOG_BYTES: u64 = 2 * 1024 * 1024;
 
 pub fn init() {
@@ -23,6 +25,10 @@ pub fn log(msg: &str) {
     let line = format!("[{secs}] {msg}\n");
     let _guard = LOCK.lock();
     eprint!("{line}");
+    // Encore can run for days in the tray: check the size now and then, not only at start.
+    if LINES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 500 == 499 {
+        init();
+    }
     if let Ok(mut f) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)

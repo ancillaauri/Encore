@@ -200,6 +200,9 @@ mod other {
     pub fn processes() -> std::collections::HashMap<u32, ProcInfo> {
         std::collections::HashMap::new()
     }
+    pub fn process_started(_pid: u32) -> Option<u64> {
+        None
+    }
     pub fn app_display_name(pid: u32) -> String {
         format!("App {pid}")
     }
@@ -468,6 +471,25 @@ mod win {
                 return 0;
             }
             (count as i128 * 10_000_000 / freq as i128) as u64
+        }
+    }
+
+    /// When a process started (Windows file time), to tell it from a later process given the
+    /// same ID. None if it can't be read.
+    pub fn process_started(pid: u32) -> Option<u64> {
+        use windows_sys::Win32::Foundation::FILETIME;
+        use windows_sys::Win32::System::Threading::GetProcessTimes;
+        unsafe {
+            let hp = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION as _, 0, pid);
+            if hp.is_null() {
+                return None;
+            }
+            let (mut created, mut exited, mut kernel, mut user): (FILETIME, FILETIME, FILETIME, FILETIME) =
+                (zeroed(), zeroed(), zeroed(), zeroed());
+            let ok = GetProcessTimes(hp, &mut created, &mut exited, &mut kernel, &mut user);
+            CloseHandle(hp);
+            let t = ((created.dwHighDateTime as u64) << 32) | created.dwLowDateTime as u64;
+            (ok != 0 && t != 0).then_some(t)
         }
     }
 

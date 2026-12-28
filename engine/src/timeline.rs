@@ -49,6 +49,11 @@ impl<W: Write> Timeline<W> {
         Timeline { origin: origin_hns, written: 0, out }
     }
 
+    /// Carries on a track that already has `written` frames (an app that closed and opened again).
+    pub fn resume(origin_hns: u64, out: W, written: u64) -> Self {
+        Timeline { origin: origin_hns, written, out }
+    }
+
     #[cfg(test)]
     pub fn frames_written(&self) -> u64 {
         self.written
@@ -191,6 +196,11 @@ impl ChunkedWriter {
         ChunkedWriter { base, pos: 0, current: None, oldest: 0, keep_from }
     }
 
+    /// Carries on a track from frame `frames`, its pieces before `oldest` already deleted.
+    pub fn resume(base: std::path::PathBuf, keep_from: std::sync::Arc<std::sync::atomic::AtomicU64>, frames: u64, oldest: u64) -> Self {
+        ChunkedWriter { base, pos: frames * FRAME_BYTES, current: None, oldest, keep_from }
+    }
+
     fn prune(&mut self, up_to_chunk: u64) {
         let keep = self.keep_from.load(std::sync::atomic::Ordering::Relaxed);
         // A chunk can go once all of it is before `keep` (and it isn't being written).
@@ -290,6 +300,32 @@ pub fn extract_frames(base: &std::path::Path, from: u64, to: u64, out: &std::pat
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_track_carries_on_where_it_stopped() {
+        use std::sync::atomic::AtomicU64;
+        use std::sync::Arc;
+        let dir = std::env::temp_dir().join(format!("encore-resume-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let base = dir.join("a02_app.pcm");
+        let keep = Arc::new(AtomicU64::new(0));
+        let origin = 1_000_000_000;
+        // One second of sound, then the app closes (the track is padded to 2 s).
+        let t = Timeline::new(origin, ChunkedWriter::new(base.clone(), keep.clone()));
+        let mut t = t;
+        t.push_f32_bytes(origin, &vec![0u8; RATE as usize * 8]).unwrap();
+        let frames = t.finish(origin + 2 * HNS_PER_SEC as u64).unwrap();
+        assert_eq!(frames, 2 * RATE);
+        // It opens again at 3 s: the gap is silence and the sound lands at 3 s.
+        let mut t = Timeline::resume(origin, ChunkedWriter::resume(base.clone(), keep, frames, 0), frames);
+        t.push_f32_bytes(origin + 3 * HNS_PER_SEC as u64, &1.0f32.to_le_bytes().repeat(2 * 100)).unwrap();
+        assert_eq!(t.finish(origin + 3 * HNS_PER_SEC as u64).unwrap(), 3 * RATE + 100);
+        let out = dir.join("out.pcm");
+        assert!(extract_frames(&base, 3 * RATE, 3 * RATE + 100, &out).unwrap());
+        assert!(!extract_frames(&base, 2 * RATE, 3 * RATE, &out).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_closed_apps_pieces_go_once_outside_the_replay() {

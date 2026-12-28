@@ -967,3 +967,16 @@ From the clip editor's measurements (Ryzen 9800X3D, NVMe, 2-minute replays):
   In a manual recording a closed app's track is kept in full, as it's part of the recording.
 - Saving now checks for any of a track's pieces inside the moment, not only the first and last, so
   an app that played and closed in the middle of a saved moment is still included.
+
+## 2026-12-28: Audio that recovers, and fewer tracks from reopened apps
+- A microphone or desktop audio recording that failed (a headset unplugged, a Bluetooth mic
+  dropping out) stayed silent until the session restarted. It now tries again every 2 seconds and
+  carries on when the device is back, with one warning.
+- A closed app is now checked by its process start time as well as its ID, so an ID Windows hands
+  to a new program within the half-second between checks isn't mistaken for the old app.
+- The same program opening again carries on its old track instead of adding a new one each time,
+  so a manual recording doesn't end up with a track per launch. The gap is silence.
+- Closed apps' replay pieces are deleted by number rather than by listing the session folder,
+  and finished recording threads are let go of straight away.
+- engine.log is now checked for size every 500 lines, not only at start, as Encore can run in
+  the tray for days.
